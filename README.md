@@ -6,6 +6,35 @@ It replaces scattered one-off managers (`oc-autotune`, `opt.json`, hand-edited D
 with a single layer that measures usage from `opencode.db`, keeps budgets in
 `~/.config/oc-opt/config.toml`, and applies levers to every managed config file with backup + lock + restore.
 
+## Architecture
+
+```mermaid
+flowchart LR
+  SRC["sources: opencode.db · metrics.sqlite · enigma vectors.db · eval datasets"] --> TR["train: logistic_int8 policy + vault-int8 embeddings"]
+  CFG["config.toml: budgets · tariff · profiles"] --> ENG["engine: 24 levers → manifest / DCP / MCP / LSP / rorch adapters"]
+  TR --> ADV["advise: rules + quantized policy"]
+  CFG --> DAE["daemon oc-optd: ingest · budget apply · weekly retrain · state.json"]
+  DAE --> ADV
+  ADV --> ENG
+  DAE --> PLG["plugin oc-opt.ts: tier + budget hint per model call"]
+  CLI["oc-opt CLI: status · catalog · lever · profile · usage · train · policy · audit · clean · doctor"] --> ENG
+  SRC --> DAE
+```
+
+## What it replaced / integrates
+
+oc-opt is the single control plane; it superseded the old split managers and keeps the
+GitHub runtime projects as backends:
+
+| Project / piece | Status now | Link |
+|---|---|---|
+| `oc-autotune` (timer + script) | **disabled** — replaced by oc-optd + `oc-opt train`/`advise` | local `~/.local/bin/oc-autotune.py` |
+| `~/.config/opencode/opt.json` + `OPTIMIZATION.md` | **removed** — replaced by `~/.config/oc-opt/config.toml` + `policy.json` | — |
+| `oc-mcp` | runtime MCP activator kept; **config/limits/TTL/always managed by oc-opt** | https://github.com/Enigmancrack/oc-mcp |
+| `oc-lsp` | runtime LSP warm-up kept; **servers + on/off parking managed by oc-opt** | https://github.com/Enigmancrack/oc-lsp |
+| `oc-usage` | kept as usage data provider (`latest.json` snapshot into metrics) | local `~/.local/bin/oc-usage.py` |
+| `rorch` | worker-session leaks fixed; config levers (`archive_children`, `keep_children`, `top_level`, `task_timeout`) managed by oc-opt | https://github.com/Enigmancrack/rorch |
+
 ## What it optimizes
 
 | Domain | Levers (examples) |

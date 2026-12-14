@@ -64,6 +64,16 @@ class TestCore(unittest.TestCase):
         self.assertGreaterEqual(p, 0.0)
         self.assertLessEqual(p, 1.0)
 
+    def test_graph_mermaid(self):
+        import io, contextlib
+        from oc_opt import cli
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cli.main(["graph"])
+        out = buf.getvalue()
+        self.assertIn("```mermaid", out)
+        self.assertIn("flowchart TD", out)
+
 
 if __name__ == "__main__":
     unittest.main()

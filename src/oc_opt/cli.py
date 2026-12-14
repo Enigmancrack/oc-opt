@@ -83,7 +83,7 @@ def cmd_catalog(args: argparse.Namespace) -> int:
             continue
         levers.append(item)
     if args.json:
-        print(json.dumps({"skill": "oc-opt", "version": "0.2.0", "config": str(C.CFG_FILE), "levers": levers}, indent=2, ensure_ascii=False))
+        print(json.dumps({"skill": "oc-opt", "version": "0.3.0", "config": str(C.CFG_FILE), "levers": levers}, indent=2, ensure_ascii=False))
     else:
         for it in levers:
             print(f"{it['id']:34s} [{it['layer']}] current={it['current']!r}  — {it['what']}")
@@ -363,6 +363,39 @@ def cmd_policy(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_graph(args: argparse.Namespace) -> int:
+    data = {
+        "nodes": [
+            "config: ~/.config/oc-opt/config.toml (budgets, tariff, policy)",
+            "sources: opencode.db | metrics.sqlite | enigma vectors.db + datasets",
+            "train: logistic_int8 policy + vault-int8 embeddings",
+            "engine: 24 levers -> manifest/DCP/MCP/LSP/rorch adapters",
+            "daemon: oc-optd watch (ingest, budget apply, weekly retrain, state.json)",
+            "advise: rules + quantized policy findings",
+            "plugin: ~/.config/opencode/plugins/oc-opt.ts (tier + budget hint)",
+            "cli: status | catalog | advise | lever | profile | usage | train | policy | audit | clean | doctor",
+        ],
+        "edges": [
+            ["sources", "train"], ["sources", "daemon"], ["train", "advise"],
+            ["config", "engine"], ["config", "daemon"], ["daemon", "advise"],
+            ["advise", "engine"], ["engine", "plugin"], ["daemon", "plugin"], ["cli", "engine"],
+        ],
+    }
+    if args.json:
+        _out(data, True)
+        return 0
+    print("```mermaid")
+    print("flowchart TD")
+    ident = {n.split(":")[0]: n.split(":")[0].upper() for n in data["nodes"]}
+    label = {n.split(":")[0]: n.split(":")[0] + " — " + n.split(": ", 1)[1][:70] for n in data["nodes"]}
+    for k in ident:
+        print(f'  {ident[k]}["{label[k]}"]')
+    for a, b in data["edges"]:
+        print(f"  {ident[a]} --> {ident[b]}")
+    print("```")
+    return 0
+
+
 def cmd_mcp_serve() -> int:
     """Minimal stdio MCP server (newline-delimited JSON-RPC)."""
     for line in sys.stdin:
@@ -377,7 +410,7 @@ def cmd_mcp_serve() -> int:
         method = msg.get("method")
         if method == "initialize":
             res: Any = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}},
-                        "serverInfo": {"name": "oc-opt", "version": "0.2.0"}}
+                        "serverInfo": {"name": "oc-opt", "version": "0.3.0"}}
         elif method == "tools/list":
             res = {"tools": [
                 {"name": "oc_opt_status", "description": "Effective oc-opt status", "inputSchema": {"type": "object"}},
@@ -452,6 +485,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("train", cmd_train)
     sp.add_argument("--no-vault", action="store_true")
     add("policy", cmd_policy)
+    add("graph", cmd_graph)
     sp = add("watch", cmd_watch)
     sp.add_argument("--interval", type=int)
     sp.add_argument("--once", action="store_true")

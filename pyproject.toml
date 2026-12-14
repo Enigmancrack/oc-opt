@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "oc-opt"
-version = "0.2.0"
+version = "0.3.0"
 description = "Unified token/usage/cost optimizer for OpenCode (tokens, usage, MCP, LSP, memory, rorch, cache, off-peak)"
 requires-python = ">=3.11"
 dependencies = ["tomlkit>=0.12"]
