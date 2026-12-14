@@ -18,6 +18,7 @@ from . import advise as Adv
 from . import config as C
 from . import engine as E
 from . import metrics as M
+from . import train as TR
 
 
 def _out(obj: Any, as_json: bool) -> None:
@@ -82,7 +83,7 @@ def cmd_catalog(args: argparse.Namespace) -> int:
             continue
         levers.append(item)
     if args.json:
-        print(json.dumps({"skill": "oc-opt", "version": "0.1.0", "config": str(C.CFG_FILE), "levers": levers}, indent=2, ensure_ascii=False))
+        print(json.dumps({"skill": "oc-opt", "version": "0.2.0", "config": str(C.CFG_FILE), "levers": levers}, indent=2, ensure_ascii=False))
     else:
         for it in levers:
             print(f"{it['id']:34s} [{it['layer']}] current={it['current']!r}  — {it['what']}")
@@ -279,6 +280,12 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
 def _daemon_once(cfg: C.Config, apply: bool) -> dict[str, Any]:
     C.ensure_state()
+    pol = TR.load_policy()
+    if len(M.connect().execute("SELECT 1 FROM sessions LIMIT 1").fetchall()) and (pol is None or int(time.time()) - int(pol.get("trained_at", 0)) > 7 * 86400):
+        try:
+            TR.train(cfg, quantize_vault=False)
+        except Exception as exc:  # noqa: BLE001
+            print(f"train skipped: {exc}", file=sys.stderr)
     ing = M.ingest(cfg)
     items = Adv.advise(cfg)
     applied: list[str] = []
@@ -331,6 +338,31 @@ def cmd_watch(args: argparse.Namespace) -> int:
     return 0
 
 
+
+def cmd_train(args: argparse.Namespace) -> int:
+    cfg = C.load()
+    pol = TR.train(cfg, quantize_vault=not getattr(args, "no_vault", False))
+    M.log_event("train", json.dumps({"samples": pol["metrics"]["samples"], "auc": pol["metrics"]["train_auc"]}))
+    _out(pol if args.json else {
+        "trained_at": pol["trained_at"],
+        "samples": pol["metrics"]["samples"],
+        "accuracy": pol["metrics"]["train_accuracy"],
+        "auc": pol["metrics"]["train_auc"],
+        "vault": {k: pol["vault"].get(k) for k in ("present", "vectors", "dim", "compression")},
+        "top_risk": TR.top_risk_agents(pol),
+        "policy_file": str(TR.POLICY_FILE),
+    }, args.json)
+    return 0
+
+
+def cmd_policy(args: argparse.Namespace) -> int:
+    pol = TR.load_policy()
+    if pol is None:
+        raise RuntimeError("no policy trained yet — run: oc-opt train")
+    _out(pol, args.json)
+    return 0
+
+
 def cmd_mcp_serve() -> int:
     """Minimal stdio MCP server (newline-delimited JSON-RPC)."""
     for line in sys.stdin:
@@ -345,7 +377,7 @@ def cmd_mcp_serve() -> int:
         method = msg.get("method")
         if method == "initialize":
             res: Any = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}},
-                        "serverInfo": {"name": "oc-opt", "version": "0.1.0"}}
+                        "serverInfo": {"name": "oc-opt", "version": "0.2.0"}}
         elif method == "tools/list":
             res = {"tools": [
                 {"name": "oc_opt_status", "description": "Effective oc-opt status", "inputSchema": {"type": "object"}},
@@ -417,6 +449,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("backup", cmd_backup)
     sp.add_argument("--restore", nargs="?", const="latest")
     add("doctor", cmd_doctor)
+    sp = add("train", cmd_train)
+    sp.add_argument("--no-vault", action="store_true")
+    add("policy", cmd_policy)
     sp = add("watch", cmd_watch)
     sp.add_argument("--interval", type=int)
     sp.add_argument("--once", action="store_true")

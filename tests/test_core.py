@@ -8,7 +8,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from oc_opt import adapters, config as C, model as M
+from oc_opt import adapters, config as C, model as M, train as T
 
 
 class TestCore(unittest.TestCase):
@@ -46,6 +46,23 @@ class TestCore(unittest.TestCase):
 
     def test_profiles_present(self):
         self.assertEqual(set(M.profile_names()) >= {"eco", "balance", "turbo"}, True)
+
+
+    def test_int8_quantization_roundtrip(self):
+        import numpy as np
+        w = np.array([0.5, -0.25, 0.125, -1.0], dtype=np.float32)
+        q, scale, zero = T._quantize_int8(w)
+        back = T._dequantize_int8(q, scale, zero)
+        self.assertTrue(np.allclose(w, back, atol=scale))
+        self.assertTrue(all(-127 <= v <= 127 for v in q))
+
+    def test_predict_in_unit_interval(self):
+        policy = {"model": {"features": T.FEATURES, "mean": [0, 0, 0, 0, 0], "std": [1, 1, 1, 1, 1],
+                            "weights_q": [10, -5, 20, 0, 3], "weight_scale": 0.01, "weight_zero": 0.0,
+                            "bias_q": 0, "bias_scale": 0.01, "bias_zero": 0.0}}
+        p = T.predict(policy, [1.0, 2.0, 0.1, 0.5, 0.0])
+        self.assertGreaterEqual(p, 0.0)
+        self.assertLessEqual(p, 1.0)
 
 
 if __name__ == "__main__":

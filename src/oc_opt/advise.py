@@ -7,6 +7,7 @@ from typing import Any
 
 from . import config as C
 from . import engine as E
+from . import train as TR
 from . import metrics as M
 from . import model as Mod
 
@@ -121,6 +122,21 @@ def advise(cfg: C.Config) -> list[dict[str, Any]]:
             "disable it; oc-opt is the single control plane")
 
     items.sort(key=lambda x: {"high": 0, "medium": 1, "low": 2}.get(x["severity"], 3))
+    # Quantized policy model trained on usage + vector-system data.
+    pol = TR.load_policy()
+    if pol:
+        for row in TR.top_risk_agents(pol, limit=3):
+            items.append({
+                "kind": "policy",
+                "severity": "low",
+                "key": f"policy:{row['agent']}",
+                "message": f"agent '{row['agent']}' is high-risk in quantized policy (reasoning {row['reasoning_share']:.0%}, risk_q {row['risk_q']}/255)",
+                "lever": "reasoning.variant",
+                "current": "low",
+                "proposed": "low",
+                "saving": "keep reasoning low for this agent",
+                "command": "oc-opt lever reasoning.variant low",
+            })
     return items
 
 

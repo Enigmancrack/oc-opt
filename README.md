@@ -36,8 +36,25 @@ oc-opt clean [--days N] [--yes]   delete old archived rorch sessions (dry-run wi
 oc-opt backup [--restore latest|<stamp>]
 oc-opt doctor
 oc-opt watch [--interval 900] [--once] [--quiet] [--no-apply]
+oc-opt train [--json]             train + quantize policy from usage + vector system data
+oc-opt policy [--json]            show int8-quantized policy (weights, metrics, risk table)
 oc-opt mcp-serve                  MCP stdio server: oc_opt_status, oc_opt_catalog, oc_opt_advise
 ```
+
+## Training + quantization
+
+`oc-opt train` collects usage sessions from `metrics.sqlite`, the enigma vector system
+(`~/.cache/enigma-vector-shadow/vectors.db`) and vector eval datasets
+(`~/.local/share/enigma/datasets/*.jsonl`), then:
+
+- trains a logistic risk model (`P(expensive session)`) with standardized features,
+- quantizes weights and bias to **int8 symmetric per-tensor** (scale + zero point stored in
+  `~/.config/oc-opt/policy.json`), plus per-agent risk scores quantized to uint8 (0..255),
+- scalar-quantizes vault embeddings to int8 (`~/.local/state/oc-opt/vault-int8.npz`, 4× smaller),
+- stores quantile budgets (reasoning share / cost p50/p75) used by `oc-opt advise`.
+
+The daemon retrains automatically when the policy is older than 7 days; `oc-opt advise`
+exposes high-risk agents from the quantized table.
 
 ## Profiles
 
