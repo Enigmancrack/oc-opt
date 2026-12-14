@@ -57,6 +57,7 @@ oc-opt catalog [--json] [--layer X]   the lever table (AI interface)
 oc-opt capabilities [--json]      machine-readable command map
 oc-opt advise [--json] [--apply]  findings: budget overruns, unused MCP, stale managers
 oc-opt lever <id> [value] [--dry-run] [--no-apply]
+oc-opt auto [--dry-run]          peak → eco profile, off-peak → balance (daemon does this each cycle)
 oc-opt profile eco|balance|turbo [--layers X] [--dry-run]
 oc-opt usage [--by agent|model|day|tool|session] [--limit N]
 oc-opt peak                       current tier, next transition

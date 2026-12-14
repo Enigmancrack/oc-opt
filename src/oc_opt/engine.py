@@ -388,3 +388,18 @@ def status(cfg: C.Config) -> dict[str, Any]:
             val = f"error: {exc}"
         levers.append({"id": lv["id"], "layer": lv["layer"], "value": val})
     return {"profile": cfg.get("profile"), "budgets": cfg.get("budgets"), "levers": levers}
+
+
+def auto_profile(cfg: C.Config, now: Any = None, dry: bool = False) -> dict[str, Any]:
+    """Choose profile from tariff tier + policy: peak -> eco, off-peak -> balance."""
+    from datetime import datetime, timezone
+
+    now = now or datetime.now(timezone.utc)
+    peak = C.is_peak(now, cfg)
+    target = "eco" if peak else "balance"
+    current = cfg.get("profile")
+    if current == target:
+        return {"changed": False, "target": target, "peak": peak, "applied": []}
+    applied = profile_apply(target, cfg, apply_now=True, dry=dry)
+    return {"changed": any(a.get("changed") for a in applied) or current != target,
+            "target": target, "peak": peak, "applied": [a for a in applied if a.get("changed")]}

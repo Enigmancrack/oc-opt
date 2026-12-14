@@ -38,6 +38,7 @@ PLUGINS_DIR = OPENCODE_CFG / "plugins"
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "profile": "balance",
+    "auto_profile": True,
     "budgets": {
         "context_tokens": 50_000,
         "reasoning_share": 0.20,

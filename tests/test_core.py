@@ -74,6 +74,17 @@ class TestCore(unittest.TestCase):
         self.assertIn("```mermaid", out)
         self.assertIn("flowchart TD", out)
 
+    def test_auto_profile_dry_run_current(self):
+        from oc_opt import cli
+        import io, contextlib, json
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cli.main(["auto", "--dry-run", "--json"])
+        self.assertEqual(rc, 0)
+        data = json.loads(buf.getvalue())
+        self.assertIn(data["target"], ("eco", "balance"))
+        self.assertIn("peak", data)
+
 
 if __name__ == "__main__":
     unittest.main()

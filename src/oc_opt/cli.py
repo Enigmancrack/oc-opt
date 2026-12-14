@@ -83,7 +83,7 @@ def cmd_catalog(args: argparse.Namespace) -> int:
             continue
         levers.append(item)
     if args.json:
-        print(json.dumps({"skill": "oc-opt", "version": "0.3.0", "config": str(C.CFG_FILE), "levers": levers}, indent=2, ensure_ascii=False))
+        print(json.dumps({"skill": "oc-opt", "version": "0.4.0", "config": str(C.CFG_FILE), "levers": levers}, indent=2, ensure_ascii=False))
     else:
         for it in levers:
             print(f"{it['id']:34s} [{it['layer']}] current={it['current']!r}  — {it['what']}")
@@ -289,9 +289,14 @@ def _daemon_once(cfg: C.Config, apply: bool) -> dict[str, Any]:
     ing = M.ingest(cfg)
     items = Adv.advise(cfg)
     applied: list[str] = []
+    auto_res: dict[str, Any] = {"changed": False}
     if apply:
         budget_items = [i for i in items if i["kind"] == "budget"]
         applied = Adv.apply_advice(cfg, budget_items)
+        if bool(cfg.get("auto_profile", True)):
+            auto_res = E.auto_profile(cfg)
+            if auto_res.get("changed"):
+                applied.append(f"auto_profile:{auto_res.get('target')}")
     now = datetime.now(timezone.utc)
     peak, secs = C.next_peak_change(now, cfg)
     state = {
@@ -304,6 +309,7 @@ def _daemon_once(cfg: C.Config, apply: bool) -> dict[str, Any]:
         "advice": items,
         "applied": applied,
         "ingested": ing,
+        "auto_profile": auto_res,
     }
     C.atomic_write(C.STATE_DIR / "state.json", json.dumps(state, indent=2, default=str))
     M.log_event("daemon_cycle", json.dumps({"peak": peak, "advice": len(items), "applied": len(applied)}))
@@ -396,6 +402,13 @@ def cmd_graph(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_auto(args: argparse.Namespace) -> int:
+    cfg = C.load()
+    res = E.auto_profile(cfg, dry=args.dry_run)
+    _out(res, args.json)
+    return 0
+
+
 def cmd_mcp_serve() -> int:
     """Minimal stdio MCP server (newline-delimited JSON-RPC)."""
     for line in sys.stdin:
@@ -410,7 +423,7 @@ def cmd_mcp_serve() -> int:
         method = msg.get("method")
         if method == "initialize":
             res: Any = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}},
-                        "serverInfo": {"name": "oc-opt", "version": "0.3.0"}}
+                        "serverInfo": {"name": "oc-opt", "version": "0.4.0"}}
         elif method == "tools/list":
             res = {"tools": [
                 {"name": "oc_opt_status", "description": "Effective oc-opt status", "inputSchema": {"type": "object"}},
@@ -486,6 +499,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--no-vault", action="store_true")
     add("policy", cmd_policy)
     add("graph", cmd_graph)
+    sp = add("auto", cmd_auto)
+    sp.add_argument("--dry-run", action="store_true")
     sp = add("watch", cmd_watch)
     sp.add_argument("--interval", type=int)
     sp.add_argument("--once", action="store_true")
