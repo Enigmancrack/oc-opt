@@ -1,0 +1,2 @@
+[console_scripts]
+oc-opt = oc_opt.cli:main

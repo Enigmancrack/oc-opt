@@ -1,0 +1,9 @@
+Metadata-Version: 2.4
+Name: oc-opt
+Version: 0.1.0
+Summary: Unified token/usage/cost optimizer for OpenCode (tokens, usage, MCP, LSP, memory, rorch, cache, off-peak)
+License: MIT
+Requires-Python: >=3.11
+License-File: LICENSE
+Requires-Dist: tomlkit>=0.12
+Dynamic: license-file

@@ -1,0 +1,12 @@
+[Unit]
+Description=oc-opt daemon — OpenCode optimization (metrics, budget advice, off-peak state)
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/oc-opt watch --quiet
+Restart=on-failure
+RestartSec=30
+Nice=10
+
+[Install]
+WantedBy=default.target
