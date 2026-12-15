@@ -77,19 +77,36 @@ def _manifest_doc_set(path: list[str], value: Any, apply_now: bool = True) -> tu
 
 # ------------------------------------------------------------------ dcp
 
-def _dcp_get(key: str) -> Any:
+def _dcp_resolve(spec: str | list[str]) -> list[str]:
+    """Return the exact object path of a DCP lever inside dcp.jsonc."""
+    if isinstance(spec, list):
+        return spec
     doc = A.read_jsonc(C.DCP_FILE)
-    compress = doc.get("compress", {}) if isinstance(doc, dict) else {}
-    return compress.get(key)
+    if not isinstance(doc, dict):
+        return ["compress", spec]
+    compress = doc.get("compress")
+    if isinstance(compress, dict) and spec in compress:
+        return ["compress", spec]
+    if spec in doc:
+        return [spec]
+    return ["compress", spec]
 
 
-def _dcp_set(key: str, value: Any) -> tuple[Any, Any, list[str]]:
-    old = _dcp_get(key)
+def _dcp_get(spec: str | list[str]) -> Any:
+    path = spec if isinstance(spec, list) else _dcp_resolve(spec)
+    return _nested_get(A.read_jsonc(C.DCP_FILE), path)
+
+
+def _dcp_set(spec: str | list[str], value: Any) -> tuple[Any, Any, list[str]]:
+    path = spec if isinstance(spec, list) else _dcp_resolve(spec)
+    old = _dcp_get(path)
+    if old == value and isinstance(old, bool) == isinstance(value, bool):
+        return old, value, []
     A.backup([C.DCP_FILE], "dcp")
-    if not A.set_jsonc_value(C.DCP_FILE, key, value):
-        # value may already be equal; verify
-        if _dcp_get(key) != value:
-            raise LeverError(f"dcp key not found: {key}")
+    if not A.set_jsonc_path(C.DCP_FILE, path, value):
+        raise LeverError(f"dcp key not found: {'.'.join(path)}")
+    if _dcp_get(path) != value:
+        raise LeverError(f"dcp key write mismatch: {'.'.join(path)}")
     return old, value, []
 
 
@@ -234,7 +251,7 @@ def get_value(lever_id: str, cfg: C.Config) -> Any:
     if kind == "manifest":
         return manifest_get(lv["path"])
     if kind == "dcp":
-        return _dcp_get(lv["key"])
+        return _dcp_get(lv.get("path") or lv["key"])
     if kind == "dcp_model_limit":
         return _dcp_limit_get(lv["which"])
     if kind == "agent_variants":
@@ -280,6 +297,11 @@ def set_value(lever_id: str, value: Any, cfg: C.Config, apply_now: bool = True, 
         value = int(value)
     if kind == "dcp_model_limit":
         value = int(value)
+    if kind == "dcp":
+        if lv.get("type") == "bool":
+            value = _coerce("bool", value)
+        elif lv.get("type") == "int":
+            value = _coerce("int", value)
     res: dict[str, Any] = {"id": lever_id, "old": old, "new": value, "changed": old != value, "notes": []}
     if dry or old == value:
         return res
@@ -288,7 +310,7 @@ def set_value(lever_id: str, value: Any, cfg: C.Config, apply_now: bool = True, 
     if kind == "manifest":
         old2, _, notes = manifest_set(lv["path"], value, apply_now)
     elif kind == "dcp":
-        old2, _, notes = _dcp_set(lv["key"], value)
+        old2, _, notes = _dcp_set(lv.get("path") or lv["key"], value)
     elif kind == "dcp_model_limit":
         old2, _, notes = _dcp_limit_set(lv["which"], value)
     elif kind == "agent_variants":

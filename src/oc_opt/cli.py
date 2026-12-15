@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import os
 import signal
 import sys
 import time
@@ -17,7 +18,9 @@ from . import adapters as A
 from . import advise as Adv
 from . import config as C
 from . import engine as E
+from . import logs as L
 from . import metrics as M
+from . import model as MD
 from . import train as TR
 
 
@@ -182,6 +185,44 @@ def cmd_peak(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_lsp(args: argparse.Namespace) -> int:
+    from . import lsp as LSP
+    res = LSP.stats()
+    if args.json:
+        print(json.dumps(res, indent=2, ensure_ascii=False, default=str))
+        return 0
+    print(f"lsp — prompts pick={res['prompts_with_pick']} none={res['prompts_no_pick']} "
+          f"armed_sessions={len(res['armed_now'])} active={len(res['active'])}")
+    print(f"  {'server':<16} {'picks':>5} {'act':>4} {'warm':>4} {'diag':>5} {'used':>5} {'stops':>5}")
+    for r in res["servers"][: int(args.top or 20)]:
+        rate = "-" if r["used_rate"] is None else f"{r['used_rate']:.0%}"
+        print(f"  {r['server']:<16} {r['picks']:>5} {r['activations']:>4} {r['warms']:>4} "
+              f"{r['diags']:>5} {rate:>5} {r['stops']:>5}")
+    if res["unused"]:
+        print("  armed but never queried: " + ", ".join(res["unused"]))
+    return 0
+
+
+def cmd_logs(args: argparse.Namespace) -> int:
+    from . import logs as L
+    res = L.scan(update=not args.full, full=args.full)
+    if args.json:
+        print(json.dumps(res, indent=2, ensure_ascii=False, default=str))
+        return 0
+    if res.get("missing"):
+        print(f"log not found: {res['file']}")
+        return 1
+    scope = "whole file" if res["full"] else f"since offset {res['since_offset']}"
+    print(f"opencode.log — {scope}: ERROR={res['total']['ERROR']} WARN={res['total']['WARN']} actionable={res['actionable']}")
+    shown = res["new"][: int(args.top or 15)]
+    for r in shown:
+        tag = "benign" if r["benign"] else r["level"].lower()
+        print(f"  [{tag:6}] {r['count']:4}x  {r['message'][:70]}  (last {r['last'][:19]})")
+    if len(res["new"]) > len(shown):
+        print(f"  … {len(res['new']) - len(shown)} more message types (use --top)")
+    return 0
+
+
 def cmd_audit(args: argparse.Namespace) -> int:
     cfg = C.load()
     M.ingest(cfg)
@@ -270,12 +311,63 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         chk("metrics", True, f"sessions={s.get('sessions_total', 0)}")
     except Exception as exc:  # noqa: BLE001
         chk("metrics", False, str(exc))
+    if getattr(args, "deep", False):
+        _doctor_deep(chk, cfg)
     if args.json:
         print(json.dumps({"ok": all(c["ok"] for c in checks), "checks": checks}, indent=2))
     else:
         for c in checks:
             print(f"[{'ok' if c['ok'] else 'FAIL'}] {c['check']}: {c['detail']}")
     return 0 if all(c["ok"] for c in checks) else 1
+
+
+def _doctor_deep(chk: Any, cfg: C.Config) -> None:
+    """Reliability checks: daemon heartbeat, DCP levers, LSP layer, fresh actionable log entries."""
+    # 1. daemon heartbeat
+    hb: dict[str, Any] = {}
+    try:
+        hb = json.loads(C.HEARTBEAT_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        pass
+    interval = int((cfg.get("daemon") or {}).get("interval_seconds", 900))
+    age = int(time.time()) - int(hb.get("ts", 0) or 0) if hb else None
+    fresh = age is not None and age <= max(interval * 2, 1800)
+    chk("daemon heartbeat", bool(hb.get("ok")) and fresh,
+        f"ok={hb.get('ok')} age={age}s pid={hb.get('pid')} error={hb.get('error', '-')}" if hb else "missing")
+    code, out = A.run(["systemctl", "--user", "is-active", "oc-optd"], timeout=5)
+    chk("systemd oc-optd", code == 0 and out.strip() == "active", out.strip() or "inactive")
+
+    # 2. every DCP lever must resolve to a concrete value
+    broken: list[str] = []
+    for lv in MD.LEVERS:
+        if lv["kind"] not in ("dcp", "dcp_model_limit"):
+            continue
+        try:
+            if E.get_value(lv["id"], cfg) is None:
+                broken.append(lv["id"])
+        except Exception as exc:  # noqa: BLE001
+            broken.append(f"{lv['id']} ({exc})")
+    chk("dcp levers", not broken, ", ".join(broken) if broken else "all readable")
+
+    # 3. LSP layer: CLI responds and activator state is valid JSON
+    code, out = A.run(["oc-lsp", "list", "--json"], timeout=10)
+    chk("lsp control", code == 0, out.splitlines()[0][:80] if out else "ok")
+    act = C.HOME / ".local" / "state" / "oc-lsp" / "activator.json"
+    try:
+        json.loads(act.read_text(encoding="utf-8")) if act.exists() else {}
+        act_ok, act_detail = True, str(act)
+    except (OSError, json.JSONDecodeError) as exc:
+        act_ok, act_detail = False, str(exc)
+    chk("lsp activator state", act_ok, act_detail)
+
+    # 4. actionable log entries since the last scan (no offset advance here)
+    logres = L.scan(update=False)
+    if logres.get("missing"):
+        chk("logs", True, "opencode.log not found")
+    else:
+        counts = logres.get("actionable_counts") or {}
+        detail = ", ".join(f"{k[:40]}={v}" for k, v in list(counts.items())[:4]) or "none"
+        chk("logs actionable", logres.get("actionable", 0) == 0, detail)
 
 
 def _daemon_once(cfg: C.Config, apply: bool) -> dict[str, Any]:
@@ -288,6 +380,7 @@ def _daemon_once(cfg: C.Config, apply: bool) -> dict[str, Any]:
             print(f"train skipped: {exc}", file=sys.stderr)
     ing = M.ingest(cfg)
     items = Adv.advise(cfg)
+    logres = L.scan(update=True)
     applied: list[str] = []
     auto_res: dict[str, Any] = {"changed": False}
     if apply:
@@ -310,8 +403,21 @@ def _daemon_once(cfg: C.Config, apply: bool) -> dict[str, Any]:
         "applied": applied,
         "ingested": ing,
         "auto_profile": auto_res,
+        "logs": {"actionable": logres.get("actionable", 0), "counts": logres.get("actionable_counts", {})},
     }
     C.atomic_write(C.STATE_DIR / "state.json", json.dumps(state, indent=2, default=str))
+    hb = {
+        "ts": int(time.time()),
+        "iso": now.isoformat(timespec="seconds"),
+        "pid": os.getpid(),
+        "ok": True,
+        "tier": state["tier"],
+        "profile": state["profile"],
+        "advice": len(items),
+        "applied": len(applied),
+        "log_actionable": logres.get("actionable", 0),
+    }
+    C.atomic_write(C.HEARTBEAT_FILE, json.dumps(hb, indent=2))
     M.log_event("daemon_cycle", json.dumps({"peak": peak, "advice": len(items), "applied": len(applied)}))
     return state
 
@@ -330,11 +436,24 @@ def cmd_watch(args: argparse.Namespace) -> int:
     signal.signal(signal.SIGTERM, handler)
     while not stop:
         try:
+            cfg = C.load()  # pick up config edits without restarting the daemon
+            if not args.interval:
+                interval = int((cfg.get("daemon") or {}).get("interval_seconds", 900))
             st = _daemon_once(cfg, apply=not args.no_apply)
             if not args.quiet:
                 print(f"{datetime.now().isoformat(timespec='seconds')} {st['tier']} advice={len(st['advice'])} applied={len(st['applied'])}", flush=True)
         except Exception as exc:  # noqa: BLE001
             print(f"cycle error: {exc}", file=sys.stderr, flush=True)
+            try:
+                C.atomic_write(C.HEARTBEAT_FILE, json.dumps({
+                    "ts": int(time.time()),
+                    "iso": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    "pid": os.getpid(),
+                    "ok": False,
+                    "error": str(exc),
+                }, indent=2))
+            except OSError:
+                pass
         if once:
             break
         for _ in range(interval):
@@ -488,13 +607,19 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--limit", type=int, default=20)
     sp.add_argument("--no-ingest", action="store_true")
     add("peak", cmd_peak)
+    sp = add("lsp", cmd_lsp)
+    sp.add_argument("--top", type=int, default=20)
+    sp = add("logs", cmd_logs)
+    sp.add_argument("--full", action="store_true", help="scan the whole file and do not advance the offset")
+    sp.add_argument("--top", type=int, default=15)
     add("audit", cmd_audit)
     sp = add("clean", cmd_clean)
     sp.add_argument("--days", type=int)
     sp.add_argument("--yes", action="store_true")
     sp = add("backup", cmd_backup)
     sp.add_argument("--restore", nargs="?", const="latest")
-    add("doctor", cmd_doctor)
+    sp = add("doctor", cmd_doctor)
+    sp.add_argument("--deep", action="store_true", help="heartbeat, DCP levers, LSP, fresh log errors")
     sp = add("train", cmd_train)
     sp.add_argument("--no-vault", action="store_true")
     add("policy", cmd_policy)

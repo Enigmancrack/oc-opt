@@ -54,7 +54,7 @@ LEVERS: list[dict[str, Any]] = [
     },
     {
         "id": "dcp.enabled", "layer": "context", "kind": "dcp", "key": "enabled",
-        "type": "bool",
+        "path": ["enabled"], "type": "bool",
         "what": "Dynamic Context Pruning plugin master switch.",
         "profiles": {"eco": True, "balance": True, "turbo": True},
         "saving": "DCP removes stale tool output", "risk": "low",
@@ -78,7 +78,7 @@ LEVERS: list[dict[str, Any]] = [
     },
     {
         "id": "dcp.nudge_iterations", "layer": "context", "kind": "dcp",
-        "key": "iterationNudgeThreshold", "type": "int",
+        "key": "iterationNudgeThreshold", "path": ["compress", "iterationNudgeThreshold"], "type": "int",
         "what": "Iterations between two DCP compression nudges.",
         "profiles": {"eco": 3, "balance": 4, "turbo": 6},
         "saving": "fewer repeated nudges", "risk": "low",
@@ -86,7 +86,7 @@ LEVERS: list[dict[str, Any]] = [
     },
     {
         "id": "dcp.turn_protection", "layer": "context", "kind": "dcp",
-        "key": "turnProtection", "type": "int",
+        "key": "turnProtection", "path": ["turnProtection", "turns"], "type": "int",
         "what": "Recent turns DCP never touches.",
         "profiles": {"eco": 2, "balance": 3, "turbo": 4},
         "saving": "protects only what is needed", "risk": "low",
@@ -100,6 +100,22 @@ LEVERS: list[dict[str, Any]] = [
         "profiles": {"eco": DCP_MODEL, "balance": DCP_MODEL, "turbo": DCP_MODEL},
         "saving": "keeps background calls on the cheap flash model", "risk": "low",
         "metrics": ["cost_usd"], "rules": ["small tasks use the flash model"],
+    },
+    {
+        "id": "models.block_iceman_contributor", "layer": "models", "kind": "manifest", "type": "bool",
+        "path": ["config", "providers", "opencode-go", "models", "iceman-contributor-free", "disabled"],
+        "what": "Disable opencode-go/iceman-contributor-free (requires training opt-in, drains fail).",
+        "profiles": {"eco": True, "balance": True, "turbo": True},
+        "saving": "no failed subagent runs on a blocked free model", "risk": "low",
+        "metrics": ["failed_steps"], "rules": ["training-on-data models stay disabled"],
+    },
+    {
+        "id": "models.block_beam_contributor", "layer": "models", "kind": "manifest", "type": "bool",
+        "path": ["config", "providers", "opencode-go", "models", "beam-contributor", "disabled"],
+        "what": "Disable opencode-go/beam-contributor (requires training opt-in, drains fail).",
+        "profiles": {"eco": True, "balance": True, "turbo": True},
+        "saving": "no failed subagent runs on a blocked free model", "risk": "low",
+        "metrics": ["failed_steps"], "rules": ["training-on-data models stay disabled"],
     },
     {
         "id": "reasoning.variant", "layer": "reasoning", "kind": "agent_variants",

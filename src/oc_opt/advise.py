@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import time
+from datetime import datetime, timezone
 from typing import Any
 
 from . import config as C
@@ -36,6 +38,8 @@ def capabilities() -> dict[str, Any]:
             "doctor": "health checks of configs, binaries, db, stale managers",
             "audit": "hygiene: unused MCP/LSP servers, old rorch sessions, budget drift",
             "peak": "tariff window and time to off-peak",
+            "logs": "ERROR/WARN aggregation from opencode.log with benign filter and delta (--full)",
+            "lsp": "LSP activator/daemon hit-rate: armed vs warmed vs queried servers",
             "clean": "delete old archived rorch sessions via server API (needs --yes)",
             "backup": "list backups; restore <stamp|latest>",
             "watch": "daemon loop: ingest metrics, audit, write state.json",
@@ -49,10 +53,10 @@ def advise(cfg: C.Config) -> list[dict[str, Any]]:
     budgets = cfg.get("budgets") or {}
 
     def add(kind: str, severity: str, key: str, message: str, lever: str | None = None,
-            current: Any = None, proposed: Any = None, saving: str = "") -> None:
+            current: Any = None, proposed: Any = None, saving: str = "", cmd: str | None = None) -> None:
         items.append({"kind": kind, "severity": severity, "key": key, "message": message,
                        "lever": lever, "current": current, "proposed": proposed, "saving": saving,
-                       "command": f"oc-opt lever {lever} {proposed}" if lever and proposed is not None else None})
+                       "command": cmd or (f"oc-opt lever {lever} {proposed}" if lever and proposed is not None else None)})
 
     summary = M.summary(cfg)
     avg_ctx = summary.get("avg_context_tokens") or 0
@@ -120,6 +124,49 @@ def advise(cfg: C.Config) -> list[dict[str, Any]]:
     for name, detail in stale.items():
         add("stale", "medium", f"stale:{name}", f"obsolete manager still present: {detail}", None, None, None,
             "disable it; oc-opt is the single control plane")
+
+    # reliability: daemon heartbeat health
+    try:
+        hb = json.loads(C.HEARTBEAT_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        hb = {}
+    interval = int((cfg.get("daemon") or {}).get("interval_seconds", 900))
+    age = int(time.time()) - int(hb.get("ts", 0) or 0) if hb else None
+    if not hb:
+        add("reliability", "medium", "daemon:heartbeat", "oc-optd heartbeat missing (daemon not running?)",
+            None, None, None, "daemon stale", cmd="systemctl --user restart oc-optd; oc-opt doctor --deep")
+    elif not hb.get("ok") or (age is not None and age > max(interval * 2, 1800)):
+        add("reliability", "high", "daemon:unhealthy",
+            f"oc-optd last cycle failed or stale ({age}s): {hb.get('error', 'stale')}",
+            None, None, None, "cycle failed", cmd="journalctl --user -u oc-optd -n 20; oc-opt doctor --deep")
+
+    # actionable log entries from the last daemon/manual scan
+    try:
+        lstate = json.loads(C.LOG_STATE_FILE.read_text(encoding="utf-8"))
+        counts = lstate.get("actionable_counts") or {}
+        if counts:
+            total = sum(int(v) for v in counts.values())
+            top = ", ".join(f"{k[:40]}={v}" for k, v in list(counts.items())[:3])
+            add("logs", "medium", "logs:actionable", f"{total} actionable log entries ({top})",
+                None, None, None, "actionable log entries", cmd="oc-opt logs --full")
+    except (OSError, json.JSONDecodeError):
+        pass
+
+    # peak tariff warning (advisory only; do not override an active profile choice)
+    if C.is_peak(datetime.now(timezone.utc), cfg):
+        add("budget", "medium", "peak:now", "currently in peak window (2x price) — defer heavy runs via oc-offpeak",
+            None, None, None, "wait for off-peak", cmd="oc-offpeak <cmd>")
+
+    # LSP servers armed but never queried
+    try:
+        from . import lsp as LSP
+        lst = LSP.stats()
+        if lst.get("unused"):
+            add("hygiene", "low", "lsp:unused",
+                "LSP armed but never queried: " + ", ".join(lst["unused"][:8]),
+                None, None, None, "tune oc-lsp suggest", cmd="oc-opt lsp")
+    except Exception:  # noqa: BLE001
+        pass
 
     items.sort(key=lambda x: {"high": 0, "medium": 1, "low": 2}.get(x["severity"], 3))
     # Quantized policy model trained on usage + vector-system data.

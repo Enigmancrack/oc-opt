@@ -134,6 +134,102 @@ def read_jsonc(path: Path) -> Any:
         raise AdapterError(f"{path}: invalid JSONC: {exc}") from exc
 
 
+def _jsonc_tokens(raw: str) -> list[tuple[str, str, int, int]]:
+    """Tokenize JSONC into (text, start, end) spans; comments and whitespace are skipped."""
+    toks: list[tuple[str, str, int, int]] = []
+    i, n = 0, len(raw)
+    while i < n:
+        ch = raw[i]
+        if ch in " \t\r\n":
+            i += 1
+        elif ch == "/" and i + 1 < n and raw[i + 1] == "/":
+            while i < n and raw[i] != "\n":
+                i += 1
+        elif ch == "/" and i + 1 < n and raw[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (raw[i] == "*" and raw[i + 1] == "/"):
+                i += 1
+            i += 2
+        elif ch == '"':
+            start = i
+            i += 1
+            esc = False
+            while i < n:
+                c = raw[i]
+                i += 1
+                if esc:
+                    esc = False
+                elif c == "\\":
+                    esc = True
+                elif c == '"':
+                    break
+            toks.append(("string", raw[start:i], start, i))
+        elif ch in "{}[]:,":
+            toks.append(("punct", ch, i, i + 1))
+            i += 1
+        else:
+            start = i
+            while i < n and raw[i] not in " \t\r\n{}[]:,":
+                i += 1
+            toks.append(("scalar", raw[start:i], start, i))
+    return toks
+
+
+def set_jsonc_path(path: Path, parts: list[str], value: Any) -> bool:
+    """Replace a scalar at an exact object path, preserving comments.
+
+    Returns True when the file changed, False when the path is missing or already equal.
+    """
+    raw = path.read_text(encoding="utf-8")
+    toks = _jsonc_tokens(raw)
+    n = len(toks)
+    found: tuple[int, int, Any] | None = None
+    want = tuple(parts)
+
+    def parse(i: int, prefix: tuple[str, ...]) -> int:
+        nonlocal found
+        kind, text, start, end = toks[i]
+        if text == "{":
+            i += 1
+            while i < n and toks[i][1] != "}":
+                kk, ktext, _, _ = toks[i]
+                if kk != "string":
+                    i += 1
+                    continue
+                key = json.loads(ktext)
+                i += 1
+                if i < n and toks[i][1] == ":":
+                    i += 1
+                if i < n:
+                    i = parse(i, prefix + (key,))
+                if i < n and toks[i][1] == ",":
+                    i += 1
+            return i + 1
+        if text == "[":
+            i += 1
+            idx = 0
+            while i < n and toks[i][1] != "]":
+                i = parse(i, prefix + (str(idx),))
+                idx += 1
+                if i < n and toks[i][1] == ",":
+                    i += 1
+            return i + 1
+        if prefix == want and found is None:
+            found = (start, end, json.loads(text))
+        return i + 1
+
+    if not toks:
+        return False
+    parse(0, ())
+    if found is None:
+        return False
+    s, e, cur = found
+    if cur == value and isinstance(cur, bool) == isinstance(value, bool):
+        return False
+    C.atomic_write(path, raw[:s] + json.dumps(value, ensure_ascii=False) + raw[e:])
+    return True
+
+
 def set_jsonc_value(path: Path, key: str, value: Any) -> bool:
     """Replace the scalar at the first `"key": value` occurrence, preserving comments."""
     raw = path.read_text(encoding="utf-8")
